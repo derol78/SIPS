@@ -1,0 +1,1478 @@
+[
+    {
+        "id": "5e471fac12799fe2",
+        "type": "tab",
+        "label": "SIPS NIBE+GOE",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "c7d19207c0528bec",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "IN: Grid Metrics",
+        "topic": "spB_app1_v1/BT01-S1-F-S/NDATA/IoT_Edge_1/IoT_Device_1/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "fa6a33cd942a9c83",
+        "inputs": 0,
+        "x": 80,
+        "y": 100,
+        "wires": [
+            [
+                "dc6a327954a0b20d",
+                "cc68eb29bdf9ccad",
+                "3e45444d6d3d03e7",
+                "1de903d27e9d03e3"
+            ]
+        ]
+    },
+    {
+        "id": "43656b95cfa1243f",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "IN: Go-e Amp Set",
+        "topic": "EV-Charger/1/amp",
+        "qos": "1",
+        "datatype": "auto-detect",
+        "broker": "fa6a33cd942a9c83",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 80,
+        "y": 160,
+        "wires": [
+            [
+                "dc6a327954a0b20d"
+            ]
+        ]
+    },
+    {
+        "id": "40d6a1533708686c",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "IN: Go-e Energy",
+        "topic": "EV-Charger/1/nrg",
+        "qos": "1",
+        "datatype": "auto-detect",
+        "broker": "fa6a33cd942a9c83",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 80,
+        "y": 220,
+        "wires": [
+            [
+                "dc6a327954a0b20d"
+            ]
+        ]
+    },
+    {
+        "id": "8c1d72c4cdd885df",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "IN: Storage",
+        "topic": "system/sips/storage",
+        "qos": "1",
+        "broker": "fa6a33cd942a9c83",
+        "inputs": 0,
+        "x": 70,
+        "y": 340,
+        "wires": [
+            [
+                "dc6a327954a0b20d"
+            ]
+        ]
+    },
+    {
+        "id": "dc6a327954a0b20d",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "INPUT MAPPER V14",
+        "func": "// INPUT MAPPER V14.1 (EV & Nibe Data)\n\nlet sips = flow.get(\"sips_state\");\n\n// --- 1. INIT ---\nsips = sips || {};\nif (!sips.goe) sips.goe = { car: 1, amp: 6, frc: 0 };\nif (!sips.ev) sips.ev = { amps: 6, actual_amps: 0, status: \"unknown\", phases_active: 1 };\nif (!sips.nibe) sips.nibe = { vv_temp: 60, current_limit: 50 }; // Fånga upp Nibe\nif (!sips.loads) sips.loads = {};\nif (!sips.grid) sips.grid = { l1: 0, l2: 0, l3: 0, power: 0, energy_used_hour: 0, minutes_passed: 0 };\nif (!sips.fuse || sips.fuse.l1 === null) sips.fuse = { l1: 0, l2: 0, l3: 0, max: 0 };\nif (!sips.api) sips.api = { count: 0 };\n\nlet trigger = false;\n\n// --- 2. GO-E INPUTS ---\nif (msg.topic.includes(\"nrg\") && Array.isArray(msg.payload)) {\n    let nrg = msg.payload;\n    sips.ev.actual_amps = Math.max(nrg[4], nrg[5], nrg[6]);\n    sips.ev.phases_active = (nrg[5] > 0.5 || nrg[6] > 0.5) ? 3 : 1;\n    trigger = true;\n}\nelse if (msg.topic.endsWith(\"/amp\")) {\n    let val = parseInt(msg.payload);\n    sips.ev.amps = val;\n    sips.goe.amp = val;\n    trigger = true;\n}\nelse if (msg.topic.endsWith(\"/car\")) {\n    let status = parseInt(msg.payload);\n    sips.goe.car = status;\n    if (status === 1) sips.ev.status = \"Disconnected\";\n    else if (status === 2) sips.ev.status = \"Charging\";\n    else if (status === 3) sips.ev.status = \"Waiting\";\n    else if (status === 4) sips.ev.status = \"Complete\";\n    trigger = true;\n}\nelse if (msg.topic.endsWith(\"/frc\")) {\n    sips.goe.frc = parseInt(msg.payload);\n    trigger = true;\n}\n\n// --- 3. NIBE INPUTS (IoT_Edge_3) ---\nelse if (msg.topic.includes(\"IoT_Edge_3\") && msg.payload && msg.payload.metrics) {\n    let m = msg.payload.metrics;\n    if (m.Varmvatten_Topp_BT7 !== undefined) {\n        sips.nibe.vv_temp = parseFloat(m.Varmvatten_Topp_BT7);\n        trigger = true;\n    }\n}\n\n// --- 4. ÖVRIGA (Grid / Storage) ---\nelse if (msg.payload && msg.payload.metrics) {\n    let m = msg.payload.metrics;\n    sips.grid.l1 = m.Current_L1 || sips.grid.l1;\n    sips.grid.l2 = m.Current_L2 || sips.grid.l2;\n    sips.grid.l3 = m.Current_L3 || sips.grid.l3;\n    if (m.Power_Total !== undefined) sips.grid.power = m.Power_Total;\n\n    if (m.Energy_Total !== undefined) {\n        let currentTotalKwh = parseFloat(m.Energy_Total);\n        let now = new Date();\n        let currentHour = now.getHours();\n        let energyState = flow.get(\"sips_energy_state\") || { startEnergy: currentTotalKwh, currentHour: -1 };\n        if (energyState.currentHour !== currentHour) {\n            energyState.currentHour = currentHour;\n            energyState.startEnergy = currentTotalKwh;\n        }\n        let used = currentTotalKwh - energyState.startEnergy;\n        if (used < 0) { used = 0; energyState.startEnergy = currentTotalKwh; }\n        flow.set(\"sips_energy_state\", energyState);\n        sips.grid.energy_used_hour = used;\n        sips.grid.minutes_passed = now.getMinutes();\n    }\n    trigger = true;\n}\nelse if (msg.topic === \"system/sips/storage\") {\n    let data = msg.payload;\n    if (typeof data === \"string\") try { data = JSON.parse(data); } catch (e) { }\n    if (data && data.c !== undefined) sips.api.count = data.c;\n}\n\nflow.set(\"sips_state\", sips);\nif (trigger) { msg.sips = sips; return msg; }\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 360,
+        "y": 100,
+        "wires": [
+            [
+                "ea1c3ed4b4773faa"
+            ]
+        ]
+    },
+    {
+        "id": "ea1c3ed4b4773faa",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "MODEL: Fuse (I2t - Fixed)",
+        "func": "let sips = msg.sips;\nlet config = flow.get(\"sips_config\") || { fuse_limit_critical: 120 };\n\nconst FUSE_SIZE = 20;\nconst TAU = 200;\nconst DT = 1.0;\n\nfunction calc(old_temp, current_amps) {\n    let amps = Number(current_amps) || 0;\n    let temp = Number(old_temp) || 0;\n\n    let load_ratio = amps / FUSE_SIZE;\n    let target_temp = load_ratio * load_ratio * 100;\n    let alpha = 1 - Math.exp(-DT / TAU);\n\n    return temp + alpha * (target_temp - temp);\n}\n\nif (!sips.fuse || sips.fuse.l1 === null) {\n    sips.fuse = { l1: 0, l2: 0, l3: 0, max: 0 };\n}\n\nsips.fuse.l1 = calc(sips.fuse.l1, sips.grid.l1);\nsips.fuse.l2 = calc(sips.fuse.l2, sips.grid.l2);\nsips.fuse.l3 = calc(sips.fuse.l3, sips.grid.l3);\n\nlet max_current_real = Math.max(\n    Number(sips.grid.l1) || 0,\n    Number(sips.grid.l2) || 0,\n    Number(sips.grid.l3) || 0\n);\n\nif (max_current_real > (FUSE_SIZE * 2.5)) {\n    let panicTemp = (config.fuse_limit_critical || 120) + 5;\n    sips.fuse.max = Math.max(sips.fuse.l1, sips.fuse.l2, sips.fuse.l3, panicTemp);\n} else {\n    sips.fuse.max = Math.max(sips.fuse.l1, sips.fuse.l2, sips.fuse.l3);\n}\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 640,
+        "y": 40,
+        "wires": [
+            [
+                "f64d2dd075900c15"
+            ]
+        ]
+    },
+    {
+        "id": "f64d2dd075900c15",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "MODEL: House (Nibe Ready)",
+        "func": "// Termisk modell för huset\nlet sips = msg.sips;\nlet now = Date.now();\n\nif (!sips.sim) sips.sim = { temp: 21.0, lastUpdate: now };\n\n// Förberett för framtida Nibe-integration.\n\nsips.sim.lastUpdate = now;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1000,
+        "y": 60,
+        "wires": [
+            [
+                "a33784860c2aac94"
+            ]
+        ]
+    },
+    {
+        "id": "a33784860c2aac94",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "RESOURCE MANAGER V14",
+        "func": "// RESOURCE MANAGER V14.0 (Clean EV Only)\n\nlet sips = msg.sips;\nsips.resources = sips.resources || {};\n\nlet activePhases = [1, 2, 3]; \nlet minAmps = 6;\nlet calculatedMinPower = minAmps * 230 * activePhases.length;\n\nlet goe = sips.goe || { car: 1 };\nlet isConnected = (goe.car > 1);\n\nif (!isConnected) {\n    sips.ev.status = \"Disconnected\";\n    sips.ev.actual_amps = 0;\n}\n\nlet evRes = {\n    id: \"ev\",\n    type: \"controllable_load\",\n    priority: 15,\n    min_power: calculatedMinPower, \n    phases: activePhases,\n    available: false, \n    reason: \"Initializing\"\n};\n\nif (isConnected) {\n    evRes.available = true;\n    if (goe.car === 2) evRes.reason = \"Charging (Go-e Active)\";\n    else if (goe.car === 3) evRes.reason = \"Waiting (Car/Box)\";\n    else if (goe.car === 4) evRes.reason = \"Connected (Idle/Complete)\";\n    else evRes.reason = \"Ready\";\n} else {\n    evRes.available = false;\n    evRes.reason = \"Disconnected (Cable Unplugged)\";\n}\n\nsips.resources.ev = evRes;\n\nflow.set(\"sips_state\", sips);\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 950,
+        "y": 120,
+        "wires": [
+            [
+                "d5034287567b60c4"
+            ]
+        ]
+    },
+    {
+        "id": "0288b6dbf322090e",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "INIT V14.2",
+        "func": "// INIT V14.2 - EV, Nibe & Granulär Effekttariff (BTEA)\nlet config = {\n    target_ghost: 4.0,\n    target_normal: 8.0,\n    // --- Effekttariff (BTEA fr.o.m. nov 2026) ---\n    tariff: {\n        // Månader med höglast (1 = Jan ... 12 = Dec): Nov–Mars\n        winter_months: [11, 12, 1, 2, 3],\n        // 24 timmar (index 0..23): 1 = Höglast (06–12 & 16–21), 0 = Låglast\n        // Timme:         0  1  2  3  4  5   6  7  8  9 10 11  12 13 14 15  16 17 18 19 20  21 22 23\n        high_load_hours: [0, 0, 0, 0, 0, 0,  1, 1, 1, 1, 1, 1,  0, 0, 0, 0,  1, 1, 1, 1, 1, 0, 0, 0]\n    },\n    fuse_limit_warning: 110,\n    fuse_limit_critical: 120,\n    fuse_hysteresis_temp: 5,\n    logging: {\n        heartbeat_minutes: 5,\n        threshold_amps: 0.2,\n        threshold_watts: 0\n    },\n    ev_min: 6,\n    ev_max: 16,\n    ev_phases: [1, 2, 3],\n    protection: {\n        min_off_minutes: 20,\n        ev_regulation_sec: 30\n    },\n    // --- Nibe Konfiguration ---\n    nibe: {\n        limit_normal: 50,            // 5.0 kW (Låglast & Sommar)\n        limit_high_cost: 30,         // 3.0 kW (Höglast / Grundtak)\n        limit_restricted: 11,        // 1.1 kW (Nödstrypning)\n        vv_veto_temp: 55.0,          // °C under vilken Niben blir fredad\n        lockout_down_ms: 30 * 60000, // 30 min fredning vid sänkning (karantän)\n        lockout_up_ms: 30 * 60000,   // 30 min fredning vid höjning\n        hysteresis_watts: 2500       // Krävs 2500W ledigt för att gå från 1.1 -> 3.0\n    },\n    hysteresis_buffer: 1200,\n    safety_margin: 800,\n    ev_step_min: 1,\n    router_retry_ms: 60000,\n    temp_limits: { critical: 19.0, cold: 21.0 },\n    prio: {\n        ghost: { ev_panic: 70, ev_normal: 55 },\n        normal: { ev_panic: 95, ev_normal: 90 }\n    }\n};\n\nflow.set(\"sips_config\", config);\nlet state = flow.get(\"sips_state\");\n\nif (!state) {\n    state = {\n        ev: { amps: 0, actual_amps: 0, status: \"unknown\", max_amps_dynamic: config.ev_max },\n        loads: {}, grid: {}, fuse: {}, sim: {}, api: { count: 0 }, history: {}\n    };\n}\n\nif (!state.loads) state.loads = {};\nif (!state.history) state.history = {};\nif (!state.goe) state.goe = { car: 1, amp: 6, frc: 0 };\n\n// Initiera Nibe-state och dess historik (tidsstämplar)\nif (!state.nibe) state.nibe = { vv_temp: 60, current_limit: config.nibe.limit_normal };\nif (!state.history.nibe) state.history.nibe = { last_down: 0, last_up: 0 };\nif (!state.history.ev) state.history.ev = { lastStop: 0, lastStart: 0, lastRegulate: 0 };\n\nflow.set(\"sips_state\", state);\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 850,
+        "y": 220,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "738fc80442cde20b",
+        "type": "inject",
+        "z": "5e471fac12799fe2",
+        "name": "MANUAL INIT",
+        "props": [],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "x": 680,
+        "y": 200,
+        "wires": [
+            [
+                "0288b6dbf322090e"
+            ]
+        ]
+    },
+    {
+        "id": "4fa60b2de1058dc8",
+        "type": "inject",
+        "z": "5e471fac12799fe2",
+        "name": "Startup",
+        "props": [],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "x": 660,
+        "y": 240,
+        "wires": [
+            [
+                "0288b6dbf322090e"
+            ]
+        ]
+    },
+    {
+        "id": "aba9d61d1ab983ba",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "ROUTER V14",
+        "func": "// ROUTER V14.3 (Strikt separation av MQTT och HTTP)\n\nlet plan = msg.plan;\nlet sips = flow.get(\"sips_state\");\nlet config = flow.get(\"sips_config\") || {}; \n\nconst COMMAND_TTL = config.router_retry_ms || 60000;\n\nlet routerStore = context.get(\"routerStore\") || { \n    lastState: \"\", \n    lastTs: 0,\n    devices: {} \n};\n\nlet now = Date.now();\n\n// Arrayer för de tre separata utgångarna\nlet evMqttMsgs = [];   // Utgång 1\nlet sysMqttMsgs = [];  // Utgång 2\nlet nibeHttpMsgs = []; // Utgång 3\n\nif (plan) {\n    plan.sort((a,b) => {\n        const order = { \"set\": 1, \"start\": 2, \"stop\": 3, \"off\": 4, \"on\": 5, \"limit\": 6 };\n        return (order[a.action] || 99) - (order[b.action] || 99);\n    });\n\n    plan.forEach(cmd => {\n        // --- 1. Go-E MQTT Hantering (Utgång 1) ---\n        if (cmd.id === \"ev\") {\n             if (!sips.goe || sips.goe.car <= 1) return; \n             \n             let cmdValue = cmd.value !== undefined ? cmd.value : \"\";\n             let cmdSignature = `${cmd.action}_${cmdValue}`;\n             let historyKey = `${cmd.id}_${cmd.action}`;\n             \n             let lastEntry = routerStore.devices[historyKey] || { cmd: \"\", ts: 0 };\n             if (lastEntry.cmd !== cmdSignature || (now - lastEntry.ts) > COMMAND_TTL) {\n                 routerStore.devices[historyKey] = { cmd: cmdSignature, ts: now };\n                 if (cmd.action === \"set\") evMqttMsgs.push({ topic: \"EV-Charger/1/amp/set\", payload: cmd.value.toString(), qos: 1 });\n                 if (cmd.action === \"start\") evMqttMsgs.push({ topic: \"EV-Charger/1/frc/set\", payload: \"0\", qos: 1 });\n                 if (cmd.action === \"stop\") evMqttMsgs.push({ topic: \"EV-Charger/1/frc/set\", payload: \"1\", qos: 1 });\n             }\n        }\n        \n        // --- 2. Nibe REST API Hantering (Utgång 3) ---\n        if (cmd.id === \"nibe\" && cmd.action === \"limit\") {\n            let normalLimit = (config.nibe && config.nibe.limit_normal) ? config.nibe.limit_normal : 50;\n            let isLimiting = (cmd.value < normalLimit) ? 1 : 0;\n\n            let nibePayload = [\n                {\"type\": \"datavalue\", \"variableId\": 27238, \"integerValue\": cmd.value},\n                {\"type\": \"datavalue\", \"variableId\": 22070, \"integerValue\": 66},\n                {\"type\": \"datavalue\", \"variableId\": 22077, \"integerValue\": isLimiting}\n            ];\n\n            nibeHttpMsgs.push({ payload: nibePayload, method: \"PATCH\" });\n        }\n    });\n}\n\ncontext.set(\"routerStore\", routerStore);\n\n// --- 3. System Storage Hantering (Utgång 2) ---\nif (evMqttMsgs.some(m => m.topic.includes(\"EV-Charger\"))) {\n    sysMqttMsgs.push({ topic: \"system/sips/storage\", payload: JSON.stringify({c: sips.api.count, m: sips.api.month}), retain: true, qos: 1 });\n}\n\nlet out1 = evMqttMsgs.length > 0 ? evMqttMsgs : null;\nlet out2 = sysMqttMsgs.length > 0 ? sysMqttMsgs : null;\nlet out3 = nibeHttpMsgs.length > 0 ? nibeHttpMsgs : null;\n\nif (!out1 && !out2 && !out3) return null;\nreturn [out1, out2, out3];",
+        "outputs": 3,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1500,
+        "y": 120,
+        "wires": [
+            [
+                "41cca2d056c3d930"
+            ],
+            [
+                "4ac422d6a914110f",
+                "350269be917c5da4"
+            ],
+            [
+                "350269be917c5da4",
+                "493fc04e8853a3ea"
+            ]
+        ]
+    },
+    {
+        "id": "41cca2d056c3d930",
+        "type": "delay",
+        "z": "5e471fac12799fe2",
+        "name": "Tesla Rate Limit",
+        "pauseType": "rate",
+        "timeout": "5",
+        "timeoutUnits": "seconds",
+        "rate": "4",
+        "nbRateUnits": "1",
+        "rateUnits": "minute",
+        "randomFirst": "1",
+        "randomLast": "5",
+        "randomUnits": "seconds",
+        "drop": false,
+        "allowrate": false,
+        "outputs": 1,
+        "x": 1940,
+        "y": 100,
+        "wires": [
+            [
+                "4ac422d6a914110f",
+                "350269be917c5da4"
+            ]
+        ]
+    },
+    {
+        "id": "4ac422d6a914110f",
+        "type": "mqtt out",
+        "z": "5e471fac12799fe2",
+        "name": "MQTT OUT",
+        "topic": "",
+        "qos": "",
+        "retain": "",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "fa6a33cd942a9c83",
+        "x": 2130,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "350269be917c5da4",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "Router Debug",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2120,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "9f95b41bccb82a2f",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Tesla Req",
+        "measurement": "tesla/charge/current/request",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1860,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "a546fdedd411f4e5",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Fuse L1",
+        "measurement": "fuse_temp_L1",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1860,
+        "y": 400,
+        "wires": []
+    },
+    {
+        "id": "9fca3303b164db12",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Fuse L2",
+        "measurement": "fuse_temp_L2",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1860,
+        "y": 440,
+        "wires": []
+    },
+    {
+        "id": "6e12d7e9f1303bfa",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Fuse L3",
+        "measurement": "fuse_temp_L3",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1860,
+        "y": 480,
+        "wires": []
+    },
+    {
+        "id": "2a42c1d74ecf8ada",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Tesla Max",
+        "measurement": "tesla/charge_current_request_max",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1860,
+        "y": 520,
+        "wires": []
+    },
+    {
+        "id": "407dc1ab72794111",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "API Count",
+        "measurement": "tesla/control_counter",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1870,
+        "y": 560,
+        "wires": []
+    },
+    {
+        "id": "cc68eb29bdf9ccad",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "Extract Total_Power",
+        "func": "// Extract power from grid JSON\nlet data = msg.payload;\nif (typeof data === \"string\") try { data = JSON.parse(data); } catch(e) {}\nif (data.metrics && data.metrics.Power_Total !== undefined) {\n    return { payload: parseFloat(data.metrics.Power_Total) };\n}\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1520,
+        "y": 940,
+        "wires": [
+            [
+                "a5f4feb395ffb185"
+            ]
+        ]
+    },
+    {
+        "id": "a5f4feb395ffb185",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/123/power",
+        "measurement": "RPI_shelly/3em/123/power",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1900,
+        "y": 900,
+        "wires": []
+    },
+    {
+        "id": "199fb109e4dbf304",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/0/current",
+        "measurement": "RPI_shelly/3em/0/current",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1900,
+        "y": 940,
+        "wires": []
+    },
+    {
+        "id": "63a26c6d74069333",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/1/current",
+        "measurement": "RPI_shelly/3em/1/current",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1900,
+        "y": 980,
+        "wires": []
+    },
+    {
+        "id": "db92f9a0b334c079",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/2/current",
+        "measurement": "RPI_shelly/3em/2/current",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1900,
+        "y": 1020,
+        "wires": []
+    },
+    {
+        "id": "3e45444d6d3d03e7",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "Extract Currents",
+        "func": "let data = msg.payload;\nif (typeof data === \"string\") try { data = JSON.parse(data); } catch(e) {}\nif (!data.metrics) return null;\n\nfunction get(val) { return { payload: parseFloat(val) }; }\nreturn [get(data.metrics.Current_L1), get(data.metrics.Current_L2), get(data.metrics.Current_L3)];",
+        "outputs": 3,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1500,
+        "y": 1000,
+        "wires": [
+            [
+                "199fb109e4dbf304"
+            ],
+            [
+                "63a26c6d74069333"
+            ],
+            [
+                "db92f9a0b334c079"
+            ]
+        ]
+    },
+    {
+        "id": "1de903d27e9d03e3",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "Extract Power",
+        "func": "let data = msg.payload;\nif (typeof data === \"string\") try { data = JSON.parse(data); } catch(e) {}\nif (!data.metrics) return null;\n\nfunction get(val) { return { payload: parseFloat(val) }; }\nreturn [get(data.metrics.Power_L1), get(data.metrics.Power_L2), get(data.metrics.Power_L3)];",
+        "outputs": 3,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1500,
+        "y": 1100,
+        "wires": [
+            [
+                "9786707d03b459ad"
+            ],
+            [
+                "6b2c5ed86f852c58"
+            ],
+            [
+                "7b1838bdde66ef08"
+            ]
+        ]
+    },
+    {
+        "id": "9786707d03b459ad",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/0/power",
+        "measurement": "RPI_shelly/3em/0/power",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1890,
+        "y": 1060,
+        "wires": []
+    },
+    {
+        "id": "6b2c5ed86f852c58",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/1/power",
+        "measurement": "RPI_shelly/3em/1/power",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1890,
+        "y": 1100,
+        "wires": []
+    },
+    {
+        "id": "7b1838bdde66ef08",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "shelly/3em/2/power",
+        "measurement": "RPI_shelly/3em/2/power",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1890,
+        "y": 1140,
+        "wires": []
+    },
+    {
+        "id": "4be35fd8978ec539",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "tesla/charger_actual_current",
+        "measurement": "tesla/charger_actual_current",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1920,
+        "y": 760,
+        "wires": []
+    },
+    {
+        "id": "384cf2335c5b43b3",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "Format Influx Data",
+        "func": "// FORMAT INFLUX DATA V14.3 (Clean EV Only)\n\nlet sips = msg.sips;\nlet log = sips.log || {};\nlet config = flow.get(\"sips_config\") || {};\n\nlet logConfig = config.logging || { heartbeat_minutes: 60, threshold_amps: 0.2 };\nconst HEARTBEAT_MS = (logConfig.heartbeat_minutes * 60 * 1000);\nconst THRESHOLD_AMPS = logConfig.threshold_amps;\n\nlet lastLog = context.get(\"lastLog\") || {};\nlet now = Date.now();\n\nfunction checkRBE(key, currentValue, isAnalog = false) {\n    let val = (currentValue === undefined || currentValue === null || isNaN(currentValue)) ? 0 : currentValue;\n    let history = lastLog[key] || { val: null, ts: 0 };\n    let send = false;\n\n    if (isAnalog) {\n        if (Math.abs(val - history.val) >= THRESHOLD_AMPS) send = true;\n    } else {\n        if (val !== history.val) send = true;\n    }\n\n    if ((now - history.ts) > HEARTBEAT_MS) send = true;\n\n    if (send) {\n        lastLog[key] = { val: val, ts: now }; \n        return { payload: val };\n    } else {\n        return null; \n    }\n}\n\nlet maxLimit = config.ev_max || 16; \nlet goe = sips.goe || { frc: 0, car: 1 };\n\nlet output = [\n    checkRBE(\"tesla_req\", sips.ev.amps),                 \n    checkRBE(\"fuse_l1\", sips.fuse.l1, true),             \n    checkRBE(\"fuse_l2\", sips.fuse.l2, true),             \n    checkRBE(\"fuse_l3\", sips.fuse.l3, true),             \n    checkRBE(\"tesla_max\", maxLimit),                     \n    checkRBE(\"api_cnt\", sips.api.count),                 \n    checkRBE(\"limit\", log.limit, true),                  \n    checkRBE(\"used\", log.used, true),                    \n    checkRBE(\"target\", log.target),                      \n    checkRBE(\"ghost\", log.ghost),                        \n    checkRBE(\"act_amps\", sips.ev.actual_amps, true), \n    checkRBE(\"force\", goe.frc),                              \n    checkRBE(\"car\", goe.car)                              \n];\n\ncontext.set(\"lastLog\", lastLog);\nreturn output;",
+        "outputs": 13,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1510,
+        "y": 480,
+        "wires": [
+            [
+                "9f95b41bccb82a2f",
+                "e86cd7d4e0aab7c1"
+            ],
+            [
+                "a546fdedd411f4e5",
+                "460140720a436915"
+            ],
+            [
+                "9fca3303b164db12",
+                "6b5d4fb40fe5af2e"
+            ],
+            [
+                "6e12d7e9f1303bfa",
+                "5557ed110ade7a9c"
+            ],
+            [
+                "2a42c1d74ecf8ada",
+                "c0014bdffda0d5a8"
+            ],
+            [
+                "407dc1ab72794111",
+                "272ffd2f9ad21ee3"
+            ],
+            [
+                "668f5a606b33f764",
+                "6fc48ede31c11b55"
+            ],
+            [
+                "a6bdc664369b1e66",
+                "2d9729909ea5f3dd"
+            ],
+            [
+                "db905f4fb79bb308",
+                "8b131c21e1cdb26e"
+            ],
+            [
+                "c5ba1e9b92c3f37a",
+                "47f41d5978615038"
+            ],
+            [
+                "4be35fd8978ec539",
+                "87a52d4ea59cb184"
+            ],
+            [
+                "4ca6a4aca8e2fd6e",
+                "0bbb684d2293284c"
+            ],
+            [
+                "5ddd47f57fb532a2",
+                "bbe9af30065abc1e"
+            ]
+        ]
+    },
+    {
+        "id": "668f5a606b33f764",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Limit",
+        "measurement": "strategy/power_limit",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1850,
+        "y": 600,
+        "wires": []
+    },
+    {
+        "id": "a6bdc664369b1e66",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Used",
+        "measurement": "strategy/energy_used",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1850,
+        "y": 640,
+        "wires": []
+    },
+    {
+        "id": "db905f4fb79bb308",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Target",
+        "measurement": "strategy/energy_target",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1850,
+        "y": 680,
+        "wires": []
+    },
+    {
+        "id": "c5ba1e9b92c3f37a",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "Ghost",
+        "measurement": "strategy/ghost_mode",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1850,
+        "y": 720,
+        "wires": []
+    },
+    {
+        "id": "6653db9637588bb2",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "IN: EV-Status",
+        "topic": "EV-Charger/1/car",
+        "qos": "1",
+        "datatype": "auto-detect",
+        "broker": "fa6a33cd942a9c83",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 70,
+        "y": 400,
+        "wires": [
+            [
+                "dc6a327954a0b20d",
+                "4912305971eb03d8"
+            ]
+        ]
+    },
+    {
+        "id": "87a52d4ea59cb184",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: charger_actual_current",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2180,
+        "y": 760,
+        "wires": []
+    },
+    {
+        "id": "4ca6a4aca8e2fd6e",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "goe/force_state",
+        "measurement": "goe/force_state",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1880,
+        "y": 800,
+        "wires": []
+    },
+    {
+        "id": "5ddd47f57fb532a2",
+        "type": "influxdb out",
+        "z": "5e471fac12799fe2",
+        "influxdb": "8d24e520361b7e2c",
+        "name": "goe/car_status",
+        "measurement": "goe/car_status",
+        "precision": "",
+        "retentionPolicy": "",
+        "database": "database",
+        "precisionV18FluxV20": "ms",
+        "retentionPolicyV18Flux": "",
+        "org": "organisation",
+        "bucket": "bucket",
+        "x": 1880,
+        "y": 840,
+        "wires": []
+    },
+    {
+        "id": "0bbb684d2293284c",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: force_state",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2150,
+        "y": 800,
+        "wires": []
+    },
+    {
+        "id": "bbe9af30065abc1e",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Car_Status",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2150,
+        "y": 840,
+        "wires": []
+    },
+    {
+        "id": "47f41d5978615038",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Ghost",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2130,
+        "y": 720,
+        "wires": []
+    },
+    {
+        "id": "8b131c21e1cdb26e",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Target",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2130,
+        "y": 680,
+        "wires": []
+    },
+    {
+        "id": "2d9729909ea5f3dd",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: used",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2130,
+        "y": 640,
+        "wires": []
+    },
+    {
+        "id": "6fc48ede31c11b55",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Limit",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2130,
+        "y": 600,
+        "wires": []
+    },
+    {
+        "id": "272ffd2f9ad21ee3",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: API_count",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2140,
+        "y": 560,
+        "wires": []
+    },
+    {
+        "id": "c0014bdffda0d5a8",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Tesla Max",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2140,
+        "y": 520,
+        "wires": []
+    },
+    {
+        "id": "5557ed110ade7a9c",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Fuse L3",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2140,
+        "y": 480,
+        "wires": []
+    },
+    {
+        "id": "6b5d4fb40fe5af2e",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Fuse L2",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2140,
+        "y": 440,
+        "wires": []
+    },
+    {
+        "id": "460140720a436915",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Fuse L1",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2140,
+        "y": 400,
+        "wires": []
+    },
+    {
+        "id": "e86cd7d4e0aab7c1",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "LOG: Tesla Req",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 2140,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "44f7f5a6da1c2970",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "EV-Charger/1/frc",
+        "topic": "EV-Charger/1/frc",
+        "qos": "1",
+        "datatype": "auto-detect",
+        "broker": "fa6a33cd942a9c83",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 80,
+        "y": 280,
+        "wires": [
+            [
+                "dc6a327954a0b20d"
+            ]
+        ]
+    },
+    {
+        "id": "4912305971eb03d8",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "debug 5",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 260,
+        "y": 400,
+        "wires": []
+    },
+    {
+        "id": "d5034287567b60c4",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "STRATEGY V14.5",
+        "func": "// STRATEGY V14.5 (EV + Nibe Hierarki med Konfigurerbar Tariffvektor)\n\nlet sips = msg.sips;\nlet plan = [];\n\nlet config = flow.get(\"sips_config\");\nif (!config || !config.prio || !config.nibe || !config.tariff) {\n    node.error(\"Config missing or outdated! Run INIT.\");\n    return null;\n}\n\nlet overrides = flow.get(\"sips_overrides\") || {};\nsips.history = sips.history || {};\nlet now = Date.now();\n\nconst EV_REG_MS = (config.protection ? config.protection.ev_regulation_sec : 30) * 1000;\nconst MIN_OFF_MS = (config.protection ? config.protection.min_off_minutes : 30) * 60000;\n\nlet nowDate = new Date();\nlet month = nowDate.getMonth() + 1;\nlet hour = nowDate.getHours();\nlet isWinter = config.tariff.winter_months.includes(month);\nlet isHighLoadHour = (config.tariff.high_load_hours[hour] === 1);\nlet isGhostMode = isWinter && isHighLoadHour;\nlet targetKw = isGhostMode ? config.target_ghost : config.target_normal;\n\nlet usedKwh = sips.grid.energy_used_hour || 0;\nlet minutesPassed = Math.max(sips.grid.minutes_passed || 1, 1);\nlet kwhLeft = targetKw - usedKwh;\nlet maxAllowedPowerKw = (kwhLeft / ((60 - minutesPassed) / 60.0)) - 0.5;\nmaxAllowedPowerKw = Math.max(Math.min(maxAllowedPowerKw, 13.5), 0);\nconst POWER_LIMIT = maxAllowedPowerKw * 1000;\nlet totalPower = sips.grid.power;\n\nsips.log = { limit: POWER_LIMIT, target: targetKw, used: usedKwh, ghost: isGhostMode ? 1 : 0 };\n\nlet rEv = sips.resources.ev;\n\nif (isGhostMode) rEv.priority = config.prio.ghost.ev_normal;\nelse rEv.priority = config.prio.normal.ev_normal;\n\nif (sips.ev.amps > config.ev_min) rEv.priority = 40;\nelse rEv.priority = 90;\n\nif (overrides.car_until > now) rEv.priority = 200;\n\nlet resources = [\n    { ...rEv, active: (sips.ev.status === \"Charging\" || sips.ev.actual_amps > 1), type: \"dynamic\", phases: config.ev_phases || [1] }\n];\nresources.sort((a, b) => a.priority - b.priority);\n\nlet shedMode = false;\n\nresources.forEach(r => {\n    if (r.priority < 0 && r.active) {\n        plan.push({ id: r.id, action: r.type === \"dynamic\" ? \"stop\" : \"off\" });\n        sips.history[r.id].lastStop = now;\n    }\n});\n\nlet overloadL1 = sips.fuse.l1 > config.fuse_limit_warning;\nlet overloadL2 = sips.fuse.l2 > config.fuse_limit_warning;\nlet overloadL3 = sips.fuse.l3 > config.fuse_limit_warning;\nlet totalOverload = totalPower > POWER_LIMIT;\nlet isCritical = sips.fuse.max > config.fuse_limit_critical;\n\nif (totalOverload || overloadL1 || overloadL2 || overloadL3) {\n    shedMode = true;\n    let reductionNeeded = isCritical ? 99000 : Math.max(totalPower - POWER_LIMIT, 2000);\n\n    for (let r of resources) {\n        if (!r.active || r.priority >= 200) continue;\n\n        let contributesToProblem = totalOverload || (overloadL1 && r.phases.includes(1)) || (overloadL2 && r.phases.includes(2)) || (overloadL3 && r.phases.includes(3));\n        if (!contributesToProblem) continue;\n\n        if (r.type === \"dynamic\" && r.available) {\n            let rPhaseCount = (r.phases && r.phases.length > 0) ? r.phases.length : 1;\n            let wattsPerAmp = 230 * rPhaseCount;\n\n            if (!isCritical && (now - sips.history[r.id].lastRegulate < EV_REG_MS)) continue;\n\n            let ampsToReduce = Math.ceil(reductionNeeded / wattsPerAmp);\n            if (ampsToReduce < 1) ampsToReduce = 1;\n            let newAmps = sips.ev.amps - ampsToReduce;\n\n            if (newAmps < config.ev_min) {\n                plan.push({ id: r.id, action: \"set\", value: config.ev_min });\n                plan.push({ id: r.id, action: \"stop\" });\n                reductionNeeded -= (sips.ev.amps * wattsPerAmp);\n                sips.history[r.id].lastStop = now;\n                sips.history[r.id].lastRegulate = now;\n            } else {\n                plan.push({ id: r.id, action: \"set\", value: newAmps });\n                sips.history[r.id].lastRegulate = now;\n                reductionNeeded -= (ampsToReduce * wattsPerAmp);\n            }\n        }\n        if (reductionNeeded <= 0) break;\n    }\n}\nelse {\n    let coolDownDrop = config.fuse_hysteresis_temp || 5;\n    let coolDownLimit = (config.fuse_limit_warning || 110) - coolDownDrop;\n\n    if (sips.fuse.max <= coolDownLimit) {\n        let wattsAvailable = POWER_LIMIT - totalPower;\n        let startOrder = [...resources].sort((a, b) => b.priority - a.priority);\n\n        for (let r of startOrder) {\n            if (r.priority < 0 || r.active) continue;\n\n            let lastStop = sips.history[r.id] ? sips.history[r.id].lastStop : 0;\n            if ((now - lastStop) < MIN_OFF_MS) continue;\n\n            if (r.id === \"ev\" && r.available) {\n                // HIERARKI-SPÄRR: Bilen får aldrig starta om Niben är strypt till 1.1 kW\n                let nibe_is_restricted = (sips.nibe && sips.nibe.current_limit < config.nibe.limit_high_cost);\n                if (nibe_is_restricted) continue;\n\n                let rPhaseCount = (r.phases && r.phases.length > 0) ? r.phases.length : 1;\n                let startWatts = (config.ev_min * 230 * rPhaseCount);\n                let req = startWatts + config.safety_margin;\n\n                if (wattsAvailable > req) {\n                    plan.push({ id: \"ev\", action: \"start\" });\n                    plan.push({ id: \"ev\", action: \"set\", value: config.ev_min });\n                    sips.history[r.id].lastStart = now;\n                    sips.ev.amps = config.ev_min;\n                    wattsAvailable -= startWatts;\n                }\n            }\n        }\n\n        let car = resources.find(r => r.id === \"ev\");\n        if (car && car.active && car.available && wattsAvailable > config.hysteresis_buffer) {\n            if (now - sips.history[car.id].lastRegulate > EV_REG_MS) {\n                let carPhaseCount = (car.phases && car.phases.length > 0) ? car.phases.length : 1;\n                let headroomAmps = Math.floor((wattsAvailable - config.safety_margin) / (230 * carPhaseCount));\n                if (carPhaseCount > 1) headroomAmps = Math.floor(headroomAmps * 0.9);\n\n                let minStep = config.ev_step_min !== undefined ? config.ev_step_min : 1;\n                let distToMax = config.ev_max - sips.ev.amps;\n                let requiredHeadroom = (distToMax < minStep) ? 1 : minStep;\n\n                if (headroomAmps >= requiredHeadroom) {\n                    let step = Math.max(requiredHeadroom, Math.floor(headroomAmps / 2));\n                    let newAmps = Math.min(sips.ev.amps + step, config.ev_max);\n\n                    if (newAmps > sips.ev.amps) {\n                        plan.push({ id: \"ev\", action: \"set\", value: newAmps });\n                        sips.history[car.id].lastRegulate = now;\n                    }\n                }\n            }\n        }\n    }\n}\n\n// =========================================================================\n// --- NIBE DYNAMISK BEGRÄNSNING (Följer isGhostMode: höglast nov–mars) ---\n// =========================================================================\nlet nibeCfg = config.nibe;\nlet nibeHist = sips.history.nibe;\nlet vv_temp = sips.nibe.vv_temp;\n\nlet nibe_target = isGhostMode ? nibeCfg.limit_high_cost : nibeCfg.limit_normal;\nlet current_nibe_limit = sips.nibe.current_limit;\nlet ev_is_charging = (sips.ev.actual_amps > 1 || plan.some(p => p.id === \"ev\" && p.action === \"start\"));\n\nif (isGhostMode) {\n    if (!ev_is_charging && (totalOverload || shedMode)) {\n        if (vv_temp > nibeCfg.vv_veto_temp) {\n            if (current_nibe_limit === nibeCfg.limit_high_cost) {\n                if ((now - nibeHist.last_up) > nibeCfg.lockout_up_ms) {\n                    nibe_target = nibeCfg.limit_restricted;\n                } else {\n                    nibe_target = current_nibe_limit;\n                }\n            } else if (current_nibe_limit === nibeCfg.limit_restricted) {\n                nibe_target = nibeCfg.limit_restricted;\n            }\n        }\n    }\n    else if (current_nibe_limit === nibeCfg.limit_restricted) {\n        let wattsAvailable = POWER_LIMIT - totalPower;\n        if (wattsAvailable > nibeCfg.hysteresis_watts) {\n            if ((now - nibeHist.last_down) > nibeCfg.lockout_down_ms) {\n                nibe_target = nibeCfg.limit_high_cost;\n            } else {\n                nibe_target = current_nibe_limit;\n            }\n        } else {\n            nibe_target = current_nibe_limit;\n        }\n    }\n}\n\nif (vv_temp <= nibeCfg.vv_veto_temp) {\n    if (nibe_target < nibeCfg.limit_high_cost) {\n        nibe_target = nibeCfg.limit_high_cost;\n    }\n}\n\nif (nibe_target !== current_nibe_limit) {\n    plan.push({ id: \"nibe\", action: \"limit\", value: nibe_target });\n    sips.nibe.current_limit = nibe_target;\n    if (nibe_target < current_nibe_limit) nibeHist.last_down = now;\n    else nibeHist.last_up = now;\n}\nsips.history.nibe = nibeHist;\n\nif (plan.find(p => p.id === \"ev\")) sips.api.count++;\nflow.set(\"sips_state\", sips);\n\n// =========================================================================\n// --- BYGG RIKTIG STATUS & LEGEND TILL ANVÄNDARGRÄNSSNITTET ---\n// =========================================================================\nlet stateLabel = \"NORMAL\";\nlet stateColor = \"green\";\n\nif (isCritical) {\n    stateLabel = \"CRITICAL\"; stateColor = \"red\";\n} else if (shedMode) {\n    stateLabel = \"SHEDDING\"; stateColor = \"orange\";\n} else if (sips.nibe.current_limit < nibeCfg.limit_high_cost || sips.ev.amps < config.ev_max || !rEv.active) {\n    stateLabel = \"RECOVERY\"; stateColor = \"yellow\";\n}\n\nlet vvWarn = (vv_temp <= nibeCfg.vv_veto_temp) ? \"[VETO VV!] \" : \"\";\nlet ghostLabel = isGhostMode ? \" (GHOST)\" : \"\";\n\n// Beräkna EV String\nlet evStr = `EV: ${sips.ev.amps}A`;\nlet evStopLeft = Math.max(0, Math.ceil((MIN_OFF_MS - (now - sips.history[\"ev\"].lastStop)) / 60000));\nif (!rEv.active && evStopLeft > 0) evStr = `EV: OFF (${evStopLeft}m kvar)`;\nelse if (!rEv.active) evStr = `EV: OFF`;\n\n// Beräkna Nibe String\nlet nibeStr = `Nibe: ${sips.nibe.current_limit / 10}kW`;\nlet nibeDownLeft = Math.max(0, Math.ceil((nibeCfg.lockout_down_ms - (now - nibeHist.last_down)) / 60000));\nlet nibeUpLeft = Math.max(0, Math.ceil((nibeCfg.lockout_up_ms - (now - nibeHist.last_up)) / 60000));\n\nif (sips.nibe.current_limit === nibeCfg.limit_restricted && nibeDownLeft > 0) {\n    nibeStr = `Nibe: 1.1kW (Låst i ${nibeDownLeft}m)`;\n} else if (sips.nibe.current_limit === nibeCfg.limit_high_cost && nibeUpLeft > 0 && isGhostMode) {\n    nibeStr = `Nibe: 3.0kW (Fredad i ${nibeUpLeft}m)`;\n}\n\nlet finalStatus = `${vvWarn}[${stateLabel}${ghostLabel}] ${evStr} | ${nibeStr}`;\nnode.status({ fill: stateColor, shape: \"dot\", text: finalStatus });\n\n// --- Skapa Debug-Payload ---\nmsg.plan = plan;\nmsg.systemState = stateLabel;\nmsg.debug_status = {\n    state: stateLabel,\n    isGhost: isGhostMode,\n    target_kw: targetKw,\n    used_kwh: usedKwh.toFixed(2),\n    limit_kw: (POWER_LIMIT / 1000).toFixed(2),\n    total_kw: (totalPower / 1000).toFixed(2),\n    ev_active: rEv.active,\n    ev_amps: sips.ev.amps,\n    ev_lockout_min: evStopLeft,\n    nibe_limit: sips.nibe.current_limit / 10,\n    nibe_down_lockout_min: nibeDownLeft,\n    nibe_up_lockout_min: nibeUpLeft,\n    vv_temp: vv_temp,\n    status_text: finalStatus\n};\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1250,
+        "y": 180,
+        "wires": [
+            [
+                "aba9d61d1ab983ba",
+                "384cf2335c5b43b3"
+            ]
+        ]
+    },
+    {
+        "id": "1a43eea6d4ebdb4c",
+        "type": "inject",
+        "z": "5e471fac12799fe2",
+        "name": "Sätt Effekttak: 1.1 kW",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "limit_kw",
+                "v": "1.1",
+                "vt": "num"
+            },
+            {
+                "p": "limit_active",
+                "v": "1",
+                "vt": "num"
+            },
+            {
+                "p": "method",
+                "v": "PATCH",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "[{\"type\":\"datavalue\",\"variableId\":27238,\"integerValue\":11}]",
+        "payloadType": "json",
+        "x": 120,
+        "y": 920,
+        "wires": [
+            [
+                "493fc04e8853a3ea"
+            ]
+        ]
+    },
+    {
+        "id": "7de487dbba348cfc",
+        "type": "inject",
+        "z": "5e471fac12799fe2",
+        "name": "Återställ Effekttak: 5.0 kW",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "limit_kw",
+                "v": "5.0",
+                "vt": "num"
+            },
+            {
+                "p": "limit_active",
+                "v": "0",
+                "vt": "num"
+            },
+            {
+                "p": "method",
+                "v": "PATCH",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "[{\"type\":\"datavalue\",\"variableId\":27238,\"integerValue\":42}]",
+        "payloadType": "json",
+        "x": 130,
+        "y": 960,
+        "wires": [
+            [
+                "493fc04e8853a3ea"
+            ]
+        ]
+    },
+    {
+        "id": "493fc04e8853a3ea",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "Sätt API-nyckel & Headers",
+        "func": "msg.headers = {\n    \"Authorization\": \"Basic ZGVyb2w3ODpEYXZpZEVyb2w3OCE=\",\n    \"Accept\": \"application/json\",\n    \"Content-Type\": \"application/json\"\n};\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 440,
+        "y": 940,
+        "wires": [
+            [
+                "774f2d3add308dfd"
+            ]
+        ]
+    },
+    {
+        "id": "774f2d3add308dfd",
+        "type": "http request",
+        "z": "5e471fac12799fe2",
+        "name": "NIBE API (PATCH/GET)",
+        "method": "use",
+        "ret": "obj",
+        "paytoqs": "ignore",
+        "url": "https://192.168.68.102:8443/api/v1/devices/06571226238049/points",
+        "tls": "nibe_tls",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "authType": "",
+        "senderr": false,
+        "headers": [],
+        "x": 710,
+        "y": 940,
+        "wires": [
+            [
+                "75b158be6ed30995",
+                "8c677b47850212fc"
+            ]
+        ]
+    },
+    {
+        "id": "75b158be6ed30995",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "Svar från Nibe",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 960,
+        "y": 880,
+        "wires": []
+    },
+    {
+        "id": "8c677b47850212fc",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "name": "Verifiera & Formatera Feedback",
+        "func": "let statusText = \"\";\nlet statusColor = \"grey\";\n\n// Tolka HTTP Svarskoder från Nibe REST API\nswitch (msg.statusCode) {\n    case 200:\n        statusText = \"200: OK (Accepterat)\";\n        statusColor = \"green\";\n        break;\n    case 400:\n        statusText = \"400: Bad Request (Ogiltigt värde/format)\";\n        statusColor = \"red\";\n        break;\n    case 401:\n        statusText = \"401: Unauthorized (Fel API-nyckel/lösen)\";\n        statusColor = \"red\";\n        break;\n    case 403:\n        statusText = \"403: Forbidden (Skrivskyddad variabel)\";\n        statusColor = \"red\";\n        break;\n    case 404:\n        statusText = \"404: Not Found (Variabel-ID finns inte)\";\n        statusColor = \"red\";\n        break;\n    case 500:\n        statusText = \"500: Internal Server Error (Pumpen krashade/svarar inte)\";\n        statusColor = \"red\";\n        break;\n    default:\n        if (msg.statusCode >= 200 && msg.statusCode < 300) {\n            statusText = msg.statusCode + \": Success\";\n            statusColor = \"green\";\n        } else if (msg.statusCode) {\n            statusText = msg.statusCode + \": Något gick fel\";\n            statusColor = \"red\";\n        } else {\n            statusText = \"Inget svar (Timeout/Nätverksfel)\";\n            statusColor = \"red\";\n        }\n}\n\n// Sätt ikon i Node-RED gränssnittet\nnode.status({ fill: statusColor, shape: \"dot\", text: msg.method + \" \" + statusText });\n\n// Skriv till Debug-fliken om det var ett fel (så du ser exakt vad du skickade)\nif (statusColor === \"red\") {\n    node.warn(\"NIBE API Error! Method: \" + msg.method + \" | Status: \" + statusText + \" | Payload sent: \" + JSON.stringify(msg.payload));\n}\n\n// Stoppa flödet (vi behöver inte skicka test-knapptryckningar till InfluxDB)\nreturn null;",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 990,
+        "y": 980,
+        "wires": [
+            [],
+            []
+        ]
+    },
+    {
+        "id": "4e1864fcf43ee2b8",
+        "type": "inject",
+        "z": "5e471fac12799fe2",
+        "name": "Aktivera extern effektbegränsning",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "method",
+                "v": "PATCH",
+                "vt": "str"
+            },
+            {
+                "p": "limit_kw",
+                "v": "AUX ON",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "[{\"type\":\"datavalue\",\"variableId\":22070,\"integerValue\":66}, {\"type\":\"datavalue\",\"variableId\":22077,\"integerValue\":1}]",
+        "payloadType": "json",
+        "x": 150,
+        "y": 880,
+        "wires": [
+            [
+                "493fc04e8853a3ea"
+            ]
+        ]
+    },
+    {
+        "id": "bcb187235f5d37dd",
+        "type": "inject",
+        "z": "5e471fac12799fe2",
+        "name": "Inaktivera extern effektbegränsning",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "method",
+                "v": "PATCH",
+                "vt": "str"
+            },
+            {
+                "p": "limit_kw",
+                "v": "AUX ON",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "[{\"type\":\"datavalue\",\"variableId\":22070,\"integerValue\":66},{\"type\":\"datavalue\",\"variableId\":22077,\"integerValue\":0}]",
+        "payloadType": "json",
+        "x": 160,
+        "y": 1000,
+        "wires": [
+            [
+                "493fc04e8853a3ea"
+            ]
+        ]
+    },
+    {
+        "id": "9fa416913b0541e3",
+        "type": "mqtt in",
+        "z": "5e471fac12799fe2",
+        "name": "IN: NIBE",
+        "topic": "spB_app1_v1/BT01-S1-F-S/NDATA/IoT_Edge_3/IoT_Device_1",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "fa6a33cd942a9c83",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 60,
+        "y": 460,
+        "wires": [
+            [
+                "ce6a0ad73b1e0a8a",
+                "dc6a327954a0b20d"
+            ]
+        ]
+    },
+    {
+        "id": "ce6a0ad73b1e0a8a",
+        "type": "debug",
+        "z": "5e471fac12799fe2",
+        "name": "debug 8",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 300,
+        "y": 460,
+        "wires": []
+    },
+    {
+        "id": "543b92002cd27245",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "d": true,
+        "name": "STRATEGY V14.4",
+        "func": "// STRATEGY V14.4 (EV + Nibe Hierarki med Avancerad Legend)\n\nlet sips = msg.sips;\nlet plan = [];\n\nlet config = flow.get(\"sips_config\");\nif (!config || !config.prio || !config.nibe) {\n    node.error(\"Config missing! Run INIT.\");\n    return null;\n}\n\nlet overrides = flow.get(\"sips_overrides\") || {};\nsips.history = sips.history || {};\nlet now = Date.now();\n\nconst EV_REG_MS = (config.protection ? config.protection.ev_regulation_sec : 30) * 1000;\nconst MIN_OFF_MS = (config.protection ? config.protection.min_off_minutes : 30) * 60000;\n\nlet month = new Date().getMonth() + 1;\nlet hour = new Date().getHours();\nlet isWinter = (month === 11 || month <= 4);\nlet isHighLoadTime = (hour >= 6 && hour < 21);\nlet isGhostMode = isWinter && isHighLoadTime;\nlet targetKw = isGhostMode ? config.target_ghost : config.target_normal;\n\nlet usedKwh = sips.grid.energy_used_hour || 0;\nlet minutesPassed = Math.max(sips.grid.minutes_passed || 1, 1);\nlet kwhLeft = targetKw - usedKwh;\nlet maxAllowedPowerKw = (kwhLeft / ((60 - minutesPassed) / 60.0)) - 0.5;\nmaxAllowedPowerKw = Math.max(Math.min(maxAllowedPowerKw, 13.5), 0);\nconst POWER_LIMIT = maxAllowedPowerKw * 1000;\nlet totalPower = sips.grid.power;\n\nsips.log = { limit: POWER_LIMIT, target: targetKw, used: usedKwh, ghost: isGhostMode ? 1 : 0 };\n\nlet rEv = sips.resources.ev;\n\nif (isGhostMode) rEv.priority = config.prio.ghost.ev_normal;\nelse rEv.priority = config.prio.normal.ev_normal;\n\nif (sips.ev.amps > config.ev_min) rEv.priority = 40;\nelse rEv.priority = 90;\n\nif (overrides.car_until > now) rEv.priority = 200;\n\nlet resources = [\n    { ...rEv, active: (sips.ev.status === \"Charging\" || sips.ev.actual_amps > 1), type: \"dynamic\", phases: config.ev_phases || [1] }\n];\nresources.sort((a, b) => a.priority - b.priority);\n\nlet shedMode = false;\n\nresources.forEach(r => {\n    if (r.priority < 0 && r.active) {\n        plan.push({ id: r.id, action: r.type === \"dynamic\" ? \"stop\" : \"off\" });\n        sips.history[r.id].lastStop = now;\n    }\n});\n\nlet overloadL1 = sips.fuse.l1 > config.fuse_limit_warning;\nlet overloadL2 = sips.fuse.l2 > config.fuse_limit_warning;\nlet overloadL3 = sips.fuse.l3 > config.fuse_limit_warning;\nlet totalOverload = totalPower > POWER_LIMIT;\nlet isCritical = sips.fuse.max > config.fuse_limit_critical;\n\nif (totalOverload || overloadL1 || overloadL2 || overloadL3) {\n    shedMode = true;\n    let reductionNeeded = isCritical ? 99000 : Math.max(totalPower - POWER_LIMIT, 2000);\n\n    for (let r of resources) {\n        if (!r.active || r.priority >= 200) continue;\n\n        let contributesToProblem = totalOverload || (overloadL1 && r.phases.includes(1)) || (overloadL2 && r.phases.includes(2)) || (overloadL3 && r.phases.includes(3));\n        if (!contributesToProblem) continue;\n\n        if (r.type === \"dynamic\" && r.available) {\n            let rPhaseCount = (r.phases && r.phases.length > 0) ? r.phases.length : 1;\n            let wattsPerAmp = 230 * rPhaseCount;\n\n            if (!isCritical && (now - sips.history[r.id].lastRegulate < EV_REG_MS)) continue;\n\n            let ampsToReduce = Math.ceil(reductionNeeded / wattsPerAmp);\n            if (ampsToReduce < 1) ampsToReduce = 1;\n            let newAmps = sips.ev.amps - ampsToReduce;\n\n            if (newAmps < config.ev_min) {\n                plan.push({ id: r.id, action: \"set\", value: config.ev_min });\n                plan.push({ id: r.id, action: \"stop\" });\n                reductionNeeded -= (sips.ev.amps * wattsPerAmp);\n                sips.history[r.id].lastStop = now;\n                sips.history[r.id].lastRegulate = now;\n            } else {\n                plan.push({ id: r.id, action: \"set\", value: newAmps });\n                sips.history[r.id].lastRegulate = now;\n                reductionNeeded -= (ampsToReduce * wattsPerAmp);\n            }\n        } \n        if (reductionNeeded <= 0) break;\n    }\n}\nelse {\n    let coolDownDrop = config.fuse_hysteresis_temp || 5;\n    let coolDownLimit = (config.fuse_limit_warning || 110) - coolDownDrop;\n\n    if (sips.fuse.max <= coolDownLimit) {\n        let wattsAvailable = POWER_LIMIT - totalPower;\n        let startOrder = [...resources].sort((a, b) => b.priority - a.priority);\n\n        for (let r of startOrder) {\n            if (r.priority < 0 || r.active) continue;\n\n            let lastStop = sips.history[r.id] ? sips.history[r.id].lastStop : 0;\n            if ((now - lastStop) < MIN_OFF_MS) continue; \n\n            if (r.id === \"ev\" && r.available) {\n                // HIERARKI-SPÄRR: Bilen får aldrig starta om Niben är strypt till 1.1 kW\n                let nibe_is_restricted = (sips.nibe && sips.nibe.current_limit < config.nibe.limit_high_cost);\n                if (nibe_is_restricted) continue; \n\n                let rPhaseCount = (r.phases && r.phases.length > 0) ? r.phases.length : 1;\n                let startWatts = (config.ev_min * 230 * rPhaseCount);\n                let req = startWatts + config.safety_margin;\n\n                if (wattsAvailable > req) {\n                    plan.push({ id: \"ev\", action: \"start\" });\n                    plan.push({ id: \"ev\", action: \"set\", value: config.ev_min });\n                    sips.history[r.id].lastStart = now;\n                    sips.ev.amps = config.ev_min;\n                    wattsAvailable -= startWatts;\n                }\n            }\n        }\n\n        let car = resources.find(r => r.id === \"ev\");\n        if (car && car.active && car.available && wattsAvailable > config.hysteresis_buffer) {\n            if (now - sips.history[car.id].lastRegulate > EV_REG_MS) {\n                let carPhaseCount = (car.phases && car.phases.length > 0) ? car.phases.length : 1;\n                let headroomAmps = Math.floor((wattsAvailable - config.safety_margin) / (230 * carPhaseCount));\n                if (carPhaseCount > 1) headroomAmps = Math.floor(headroomAmps * 0.9);\n\n                let minStep = config.ev_step_min !== undefined ? config.ev_step_min : 1;\n                let distToMax = config.ev_max - sips.ev.amps;\n                let requiredHeadroom = (distToMax < minStep) ? 1 : minStep;\n\n                if (headroomAmps >= requiredHeadroom) {\n                    let step = Math.max(requiredHeadroom, Math.floor(headroomAmps / 2));\n                    let newAmps = Math.min(sips.ev.amps + step, config.ev_max);\n\n                    if (newAmps > sips.ev.amps) {\n                        plan.push({ id: \"ev\", action: \"set\", value: newAmps });\n                        sips.history[car.id].lastRegulate = now;\n                    }\n                }\n            }\n        }\n    }\n}\n\n// =========================================================================\n// --- NIBE DYNAMISK BEGRÄNSNING (Separerad från EV-loopen) ---\n// =========================================================================\nlet nibeCfg = config.nibe;\nlet nibeHist = sips.history.nibe;\nlet vv_temp = sips.nibe.vv_temp;\n\nlet nibe_target = isHighLoadTime ? nibeCfg.limit_high_cost : nibeCfg.limit_normal;\nlet current_nibe_limit = sips.nibe.current_limit;\nlet ev_is_charging = (sips.ev.actual_amps > 1 || plan.some(p => p.id === \"ev\" && p.action === \"start\"));\n\nif (isHighLoadTime) {\n    if (!ev_is_charging && (totalOverload || shedMode)) {\n        if (vv_temp > nibeCfg.vv_veto_temp) {\n            if (current_nibe_limit === nibeCfg.limit_high_cost) {\n                if ((now - nibeHist.last_up) > nibeCfg.lockout_up_ms) {\n                    nibe_target = nibeCfg.limit_restricted; \n                } else {\n                    nibe_target = current_nibe_limit; \n                }\n            } else if (current_nibe_limit === nibeCfg.limit_restricted) {\n                nibe_target = nibeCfg.limit_restricted; \n            }\n        }\n    } \n    else if (current_nibe_limit === nibeCfg.limit_restricted) {\n        let wattsAvailable = POWER_LIMIT - totalPower;\n        if (wattsAvailable > nibeCfg.hysteresis_watts) {\n            if ((now - nibeHist.last_down) > nibeCfg.lockout_down_ms) {\n                nibe_target = nibeCfg.limit_high_cost; \n            } else {\n                nibe_target = current_nibe_limit; \n            }\n        } else {\n            nibe_target = current_nibe_limit; \n        }\n    }\n}\n\nif (vv_temp <= nibeCfg.vv_veto_temp) {\n    if (nibe_target < nibeCfg.limit_high_cost) {\n        nibe_target = nibeCfg.limit_high_cost; \n    }\n}\n\nif (nibe_target !== current_nibe_limit) {\n    plan.push({ id: \"nibe\", action: \"limit\", value: nibe_target });\n    sips.nibe.current_limit = nibe_target;\n    if (nibe_target < current_nibe_limit) nibeHist.last_down = now;\n    else nibeHist.last_up = now;\n}\nsips.history.nibe = nibeHist;\n\nif (plan.find(p => p.id === \"ev\")) sips.api.count++;\nflow.set(\"sips_state\", sips);\n\n// =========================================================================\n// --- BYGG RIKTIG STATUS & LEGEND TILL ANVÄNDARGRÄNSSNITTET ---\n// =========================================================================\nlet stateLabel = \"NORMAL\";\nlet stateColor = \"green\";\n\nif (isCritical) {\n    stateLabel = \"CRITICAL\"; stateColor = \"red\";\n} else if (shedMode) {\n    stateLabel = \"SHEDDING\"; stateColor = \"orange\";\n} else if (sips.nibe.current_limit < nibeCfg.limit_high_cost || sips.ev.amps < config.ev_max || !rEv.active) {\n    stateLabel = \"RECOVERY\"; stateColor = \"yellow\";\n}\n\nlet vvWarn = (vv_temp <= nibeCfg.vv_veto_temp) ? \"[VETO VV!] \" : \"\";\nlet ghostLabel = isGhostMode ? \" (GHOST)\" : \"\";\n\n// Beräkna EV String\nlet evStr = `EV: ${sips.ev.amps}A`;\nlet evStopLeft = Math.max(0, Math.ceil((MIN_OFF_MS - (now - sips.history[\"ev\"].lastStop)) / 60000));\nif (!rEv.active && evStopLeft > 0) evStr = `EV: OFF (${evStopLeft}m kvar)`;\nelse if (!rEv.active) evStr = `EV: OFF`;\n\n// Beräkna Nibe String\nlet nibeStr = `Nibe: ${sips.nibe.current_limit / 10}kW`;\nlet nibeDownLeft = Math.max(0, Math.ceil((nibeCfg.lockout_down_ms - (now - nibeHist.last_down)) / 60000));\nlet nibeUpLeft = Math.max(0, Math.ceil((nibeCfg.lockout_up_ms - (now - nibeHist.last_up)) / 60000));\n\nif (sips.nibe.current_limit === nibeCfg.limit_restricted && nibeDownLeft > 0) {\n    nibeStr = `Nibe: 1.1kW (Låst i ${nibeDownLeft}m)`;\n} else if (sips.nibe.current_limit === nibeCfg.limit_high_cost && nibeUpLeft > 0 && isHighLoadTime) {\n    nibeStr = `Nibe: 3.0kW (Fredad i ${nibeUpLeft}m)`;\n}\n\nlet finalStatus = `${vvWarn}[${stateLabel}${ghostLabel}] ${evStr} | ${nibeStr}`;\nnode.status({ fill: stateColor, shape: \"dot\", text: finalStatus });\n\n// --- Skapa Debug-Payload ---\nmsg.plan = plan;\nmsg.systemState = stateLabel;\nmsg.debug_status = {\n    state: stateLabel,\n    isGhost: isGhostMode,\n    target_kw: targetKw,\n    used_kwh: usedKwh.toFixed(2),\n    limit_kw: (POWER_LIMIT/1000).toFixed(2),\n    total_kw: (totalPower/1000).toFixed(2),\n    ev_active: rEv.active,\n    ev_amps: sips.ev.amps,\n    ev_lockout_min: evStopLeft,\n    nibe_limit: sips.nibe.current_limit / 10,\n    nibe_down_lockout_min: nibeDownLeft,\n    nibe_up_lockout_min: nibeUpLeft,\n    vv_temp: vv_temp,\n    status_text: finalStatus\n};\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1250,
+        "y": 260,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "e82292057b831384",
+        "type": "function",
+        "z": "5e471fac12799fe2",
+        "d": true,
+        "name": "Uppdatera INIT (V14 - Clean EV)",
+        "func": "// INIT V14.1 - EV & Nibe Support\nlet config = {\n    target_ghost: 4.0,\n    target_normal: 8.0,\n    fuse_limit_warning: 110,\n    fuse_limit_critical: 120,\n    fuse_hysteresis_temp: 5,\n    logging: {\n        heartbeat_minutes: 5,\n        threshold_amps: 0.2,\n        threshold_watts: 0\n    },\n    ev_min: 6,\n    ev_max: 16,\n    ev_phases: [1, 2, 3],\n    protection: {\n        min_off_minutes: 20,\n        ev_regulation_sec: 30\n    },\n    // --- NYTT: Nibe Konfiguration ---\n    nibe: {\n        limit_normal: 50,         // 5.0 kW (Nätter)\n        limit_high_cost: 30,      // 3.0 kW (Dagtid / Grundtak)\n        limit_restricted: 11,     // 1.1 kW (Nödstrypning)\n        vv_veto_temp: 55.0,       // °C under vilken Niben blir fredad\n        lockout_down_ms: 30 * 60000, // 30 min fredning vid sänkning (karantän)\n        lockout_up_ms: 30 * 60000,   // 30 min fredning vid höjning\n        hysteresis_watts: 2500    // Krävs 2500W ledigt för att gå från 1.1 -> 3.0\n    },\n    hysteresis_buffer: 1200,\n    safety_margin: 800,\n    ev_step_min: 1,\n    router_retry_ms: 60000,\n    temp_limits: { critical: 19.0, cold: 21.0 },\n    prio: {\n        ghost: { ev_panic: 70, ev_normal: 55 },\n        normal: { ev_panic: 95, ev_normal: 90 }\n    }\n};\n\nflow.set(\"sips_config\", config);\nlet state = flow.get(\"sips_state\");\n\nif (!state) {\n    state = {\n        ev: { amps: 0, actual_amps: 0, status: \"unknown\", max_amps_dynamic: config.ev_max },\n        loads: {}, grid: {}, fuse: {}, sim: {}, api: { count: 0 }, history: {}\n    };\n}\n\nif (!state.loads) state.loads = {};\nif (!state.history) state.history = {};\nif (!state.goe) state.goe = { car: 1, amp: 6, frc: 0 };\n\n// Initiera Nibe-state och dess historik (tidsstämplar)\nif (!state.nibe) state.nibe = { vv_temp: 60, current_limit: config.nibe.limit_normal };\nif (!state.history.nibe) state.history.nibe = { last_down: 0, last_up: 0 };\nif (!state.history.ev) state.history.ev = { lastStop: 0, lastStart: 0, lastRegulate: 0 };\n\nflow.set(\"sips_state\", state);\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 920,
+        "y": 320,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "fa6a33cd942a9c83",
+        "type": "mqtt-broker",
+        "name": "RPI",
+        "broker": "localhost",
+        "port": "1883",
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    },
+    {
+        "id": "8d24e520361b7e2c",
+        "type": "influxdb",
+        "hostname": "127.0.0.1",
+        "port": "8086",
+        "protocol": "http",
+        "database": "sensors",
+        "name": "",
+        "usetls": false,
+        "tls": "",
+        "influxdbVersion": "1.x",
+        "url": "http://localhost:8086",
+        "timeout": "10",
+        "rejectUnauthorized": true
+    },
+    {
+        "id": "nibe_tls",
+        "type": "tls-config",
+        "name": "NIBE Insecure TLS",
+        "cert": "",
+        "key": "",
+        "ca": "",
+        "certname": "",
+        "keyname": "",
+        "caname": "",
+        "servername": "",
+        "verifyservercert": false,
+        "alpnprotocol": ""
+    }
+]
